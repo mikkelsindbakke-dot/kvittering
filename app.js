@@ -98,8 +98,12 @@ function resetNew() {
   const box = $('photo-box');
   box.classList.remove('has');
   box.innerHTML = CAMERA + '<span>Tag billede af varen</span>';
-  $('amount').value = ''; $('name').value = '';
-  $('name').placeholder = defaultName(newDate);
+  for (const id of ['amount', 'name', 'serial', 'seller-name', 'seller-addr']) $(id).value = '';
+  for (const r of document.querySelectorAll('[name=pay]')) r.checked = false;
+  const buyer = JSON.parse(localStorage.getItem('buyer') || '{}'); // huskes fra sidste kvittering
+  $('buyer-name').value = buyer.name || ''; $('buyer-addr').value = buyer.address || '';
+  $('buyer-box').open = !buyer.name;
+  updateBuyerSum();
   $('new-date').textContent = fmtDateLong(newDate);
   updateConfirm();
   requestAnimationFrame(clearSig); // canvas har først en størrelse, når sektionen er synlig
@@ -110,14 +114,19 @@ function updateConfirm() {
   const bad = Number.isNaN(a);
   $('amount-err').hidden = !bad;
   $('amount').setAttribute('aria-invalid', bad);
-  $('confirm-text').textContent = confirmText(bad ? null : a);
+  $('confirm-text').textContent = confirmText(fields(bad ? null : a));
   updateSave();
 }
+const val = id => $(id).value.trim();
+const fields = amount => ({ seller: val('seller-name'), buyer: val('buyer-name'), what: val('name'), amount });
+function updateBuyerSum() { $('buyer-sum').textContent = val('buyer-name') || 'Skriv dit navn'; }
 function missing() {
   const m = [];
   if (!photoBlob) m.push('billede');
-  if (!hasInk) m.push('underskrift');
   if (Number.isNaN(parseAmount($('amount').value))) m.push('gyldigt beløb');
+  if (!val('buyer-name')) m.push('dit navn');
+  if (!val('seller-name')) m.push('sælgers navn');
+  if (!hasInk) m.push('underskrift');
   return m;
 }
 function updateSave() {
@@ -125,9 +134,12 @@ function updateSave() {
   $('save').setAttribute('aria-disabled', m.length > 0 || saving);
   $('save-why').textContent = m.length ? 'Mangler: ' + m.join(', ') : '';
 }
-$('amount').addEventListener('input', updateConfirm);
-$('amount').addEventListener('keydown', e => { if (e.key === 'Enter') $('name').focus(); });
-$('name').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+for (const id of ['amount', 'name', 'buyer-name', 'seller-name']) $(id).addEventListener('input', updateConfirm);
+$('buyer-name').addEventListener('input', updateBuyerSum);
+// Enter hopper til næste felt, så tastaturet ikke skal lukkes undervejs.
+const nextOf = { name: 'amount', amount: 'serial', 'buyer-name': 'buyer-addr', 'seller-name': 'seller-addr' };
+for (const el of document.querySelectorAll('#v-new input[type=text]'))
+  el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nextOf[el.id] ? $(nextOf[el.id]).focus() : el.blur(); } });
 
 $('photo-box').onclick = () => $('photo-input').click();
 $('photo-input').onchange = async e => {
@@ -154,19 +166,29 @@ $('save').onclick = async () => {
   const m = missing();
   if (m.length) { // forklar i stedet for at gøre ingenting
     say('Mangler: ' + m.join(', '));
-    (m[0] === 'billede' ? $('photo-box') : m[0] === 'underskrift' ? sig : $('amount')).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (m[0] === 'dit navn') $('buyer-box').open = true;
+    const target = { billede: $('photo-box'), underskrift: sig, 'gyldigt beløb': $('amount'), 'dit navn': $('buyer-name'), 'sælgers navn': $('seller-name') }[m[0]];
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (target.tagName === 'INPUT') target.focus({ preventScroll: true });
     return;
   }
   if (saving) return;
   saving = true; updateSave();
   try {
     const amount = parseAmount($('amount').value);
+    const buyer = { name: val('buyer-name'), address: val('buyer-addr') };
+    localStorage.setItem('buyer', JSON.stringify(buyer));
     await addReceipt({
       id: crypto.randomUUID(),
-      name: $('name').value.trim() || defaultName(newDate),
+      name: val('name') || defaultName(newDate),
+      what: val('name'),
       createdAt: newDate.toISOString(),
       amount,
-      confirmText: confirmText(amount), // ordret som sælger så den
+      serial: val('serial'),
+      payment: document.querySelector('[name=pay]:checked')?.value ?? '',
+      buyer,
+      seller: { name: val('seller-name'), address: val('seller-addr') },
+      confirmText: confirmText(fields(amount)), // ordret som sælger så den
       photo: photoBlob,
       thumb: await shrink(photoBlob, 192, 0.8),
       signature: await toBlob(sig, 'image/png'),
@@ -224,6 +246,10 @@ async function renderDetail(id) {
   $('d-amount-row').hidden = r.amount == null;
   $('d-amount').textContent = r.amount == null ? '' : fmtKr(r.amount);
   $('d-confirm').textContent = r.confirmText;
+  $('d-facts').replaceChildren(...facts(r).flatMap(([k, v]) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = k; dd.textContent = v; return [dt, dd];
+  }));
   $('d-delete').onclick = async () => {
     if (!confirm(`Slet "${r.name}"? Det kan ikke fortrydes.`)) return;
     try { await deleteReceipt(r.id); } catch (err) { alert('Kunne ikke slette: ' + err.message); return; }
@@ -249,6 +275,13 @@ async function renderDetail(id) {
   return true;
 }
 
+// Oplysningerne på kvitteringen, i den rækkefølge de vises. Ældre kvitteringer har ikke alle felter.
+function facts(r) {
+  const party = p => p?.name ? p.name + (p.address ? ', ' + p.address : '') : '';
+  return [['Sælger', party(r.seller)], ['Køber', party(r.buyer)], ['Serienr.', r.serial], ['Betalt med', r.payment]]
+    .filter(([, v]) => v);
+}
+
 // Samler kvitteringen til ét billede i samme stil som skærmen, så det kan sendes på SMS/mail.
 async function shareFile(r) {
   const W = 1080, M = 48, P = 64, CW = W - 2 * M, IW = W - 2 * M - 2 * P;
@@ -261,8 +294,11 @@ async function shareFile(r) {
   const font = (size, weight = 400) => `${weight} ${size}px -apple-system, system-ui, "Segoe UI", Roboto, sans-serif`;
   x.font = font(34);
   const lines = wrap(x, r.confirmText, IW);
+  const LW = 210; // labelkolonne
+  const factRows = facts(r).map(([k, v]) => [k, wrap(x, v, IW - LW)]);
+  const factsH = factRows.length ? 32 + factRows.reduce((h, [, ls]) => h + ls.length * 44 + 12, 0) : 0;
   const hasAmt = r.amount != null;
-  const cardH = P + 150 + 30 + 60 + 40 + 40 + 40 + ph + (hasAmt ? 32 + 110 : 0) + 40 + lines.length * 48 + 20 + sh + 16 + 40 + P;
+  const cardH = P + 150 + 30 + 60 + 40 + 40 + 40 + ph + (hasAmt ? 32 + 110 : 0) + factsH + 40 + lines.length * 48 + 20 + sh + 16 + 40 + P;
   c.width = W; c.height = cardH + 2 * M;
 
   x.fillStyle = '#EFF1EE'; x.fillRect(0, 0, c.width, c.height);
@@ -295,6 +331,15 @@ async function shareFile(r) {
     x.fillStyle = '#1A1D1B'; x.font = font(52, 700); x.textAlign = 'right'; x.fillText(fmtKr(r.amount), W - M - P - 32, y + 55);
     x.textAlign = 'left'; x.textBaseline = 'top'; y += 110;
   }
+  if (factRows.length) {
+    y += 32;
+    for (const [k, ls] of factRows) {
+      x.fillStyle = '#62665F'; x.font = font(28, 500); x.fillText(k, M + P, y + 4);
+      x.fillStyle = '#1A1D1B'; x.font = font(34);
+      for (const l of ls) { x.fillText(l, M + P + LW, y); y += 44; }
+      y += 12;
+    }
+  }
   y += 40;
   x.fillStyle = '#1A1D1B'; x.font = font(34);
   for (const l of lines) { x.fillText(l, M + P, y); y += 48; }
@@ -303,7 +348,7 @@ async function shareFile(r) {
   x.fillRect(M + P, y, IW, 2); y += 16;
   x.fillStyle = '#62665F'; x.font = font(28, 500); x.fillText('Sælgers underskrift', M + P, y);
 
-  return new File([await toBlob(c, 'image/jpeg', 0.9)], r.name.replace(/[^\wæøåÆØÅ .-]/g, '') + '.jpg', { type: 'image/jpeg' });
+  return new File([await toBlob(c, 'image/jpeg', 0.9)], r.name.replace(/[^\p{L}\p{N} .-]/gu, '') + '.jpg', { type: 'image/jpeg' });
 }
 function rrect(x, l, t, w, h, rad) { x.beginPath(); x.roundRect ? x.roundRect(l, t, w, h, rad) : x.rect(l, t, w, h); }
 function wrap(ctx, text, max) {

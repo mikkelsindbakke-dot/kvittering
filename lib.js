@@ -15,7 +15,9 @@ export function parseAmount(str) {
   return Number(s.replace(/\./g, '').replace(',', '.'));
 }
 
-export const confirmText = amount =>
-  amount == null
-    ? 'Jeg bekræfter at have solgt varen på billedet til køber.'
-    : `Jeg bekræfter at have solgt varen på billedet til køber for ${fmtKr(amount)}`; // "kr." afslutter sætningen
+// Sælgers erklæring. Indeholder det, forsikringsselskaber beder om: navne, hvad der er købt, pris.
+export function confirmText({ seller = '', buyer = '', what = '', amount = null } = {}) {
+  const s = seller.trim(), b = buyer.trim(), w = what.trim();
+  return `Jeg${s ? `, ${s},` : ''} bekræfter at have solgt ${w || 'varen på billedet'} til ${b || 'køber'}` +
+    (amount == null ? '.' : ` for ${fmtKr(amount)}, og at beløbet er modtaget.`);
+}

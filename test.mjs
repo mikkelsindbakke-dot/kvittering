@@ -17,7 +17,9 @@ assert.ok(Number.isNaN(parseAmount('abc')));
 assert.ok(Number.isNaN(parseAmount('50.00')));   // tvetydigt: afvis hellere end gæt
 assert.ok(Number.isNaN(parseAmount('-5')));
 
-assert.equal(confirmText(5000), 'Jeg bekræfter at have solgt varen på billedet til køber for 5.000 kr.');
-assert.equal(confirmText(null), 'Jeg bekræfter at have solgt varen på billedet til køber.');
+assert.equal(confirmText(), 'Jeg bekræfter at have solgt varen på billedet til køber.');
+assert.equal(confirmText({ amount: 5000 }), 'Jeg bekræfter at have solgt varen på billedet til køber for 5.000 kr., og at beløbet er modtaget.');
+assert.equal(confirmText({ seller: ' Ole Hansen ', buyer: 'Mikkel', what: 'Pokémon booster box', amount: 5000 }),
+  'Jeg, Ole Hansen, bekræfter at have solgt Pokémon booster box til Mikkel for 5.000 kr., og at beløbet er modtaget.');
 
 console.log('ok');

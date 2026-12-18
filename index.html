@@ -72,6 +72,29 @@
   input[type=text]:focus { outline:2px solid var(--accent); outline-offset:1px; border-color:transparent; }
   input[aria-invalid=true] { border-color:var(--danger); }
   .err { color:var(--danger); font-size:15px; margin:6px 0 0; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  fieldset { border:0; padding:0; margin-inline:0; min-width:0; }
+  legend { font-weight:600; padding:0; margin-bottom:6px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chips legend { width:100%; }
+  .chips label { flex:1; position:relative; }
+  .chips input { position:absolute; opacity:0; inset:0; margin:0; }
+  .chips label span { display:flex; align-items:center; justify-content:center; min-height:44px; padding:0 12px; border-radius:22px;
+                background:var(--card); border:1px solid var(--line); font-weight:600; font-size:15px; transition:background .12s; }
+  .chips input:checked + span { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .chips input:focus-visible + span { outline:2px solid var(--accent); outline-offset:2px; }
+  .party { background:var(--card); border-radius:14px; border:1px solid var(--line); }
+  .party summary { list-style:none; display:flex; gap:8px; align-items:center; min-height:52px; padding:0 14px; cursor:pointer; }
+  .party summary::-webkit-details-marker { display:none; }
+  .party #buyer-sum { flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .party .edit { color:var(--accent); font-weight:600; }
+  .party[open] .edit { display:none; }
+  .party-fields { display:grid; gap:8px; padding:0 14px 14px; }
+  .party-fields p { margin:0; }
+  .sign input[type=text] { margin-top:8px; }
+  .facts { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:16px 0 0; }
+  .facts dt { font-size:13px; line-height:24px; font-weight:500; color:var(--muted); }
+  .facts dd { margin:0; overflow-wrap:anywhere; }
   .sign { background:var(--card); border-radius:20px; padding:16px; margin:16px 0 4px; box-shadow:var(--shadow); }
   .sign p { margin:4px 0 8px; }
   .sigrow { display:flex; justify-content:space-between; align-items:center; }
@@ -136,16 +159,39 @@
     <button type="button" class="photo" id="photo-box"></button>
     <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
     <div class="field">
-      <label for="amount">Beløb i kr. <span class="label">(valgfrit)</span></label>
-      <input id="amount" type="text" inputmode="decimal" placeholder="fx 5.000" autocomplete="off" enterkeyhint="next" aria-describedby="amount-err" class="num">
-      <p id="amount-err" class="err" role="alert" hidden>Skriv beløbet som fx 5000 eller 5.000,50</p>
+      <label for="name">Hvad er købt? <span class="label">(valgfrit)</span></label>
+      <input id="name" type="text" autocomplete="off" enterkeyhint="next" placeholder="fx Pokémon booster box, 36 pakker">
     </div>
-    <div class="field">
-      <label for="name">Navn <span class="label">(valgfrit)</span></label>
-      <input id="name" type="text" autocomplete="off" enterkeyhint="done">
+    <div class="row2">
+      <div class="field">
+        <label for="amount">Beløb i kr.</label>
+        <input id="amount" type="text" inputmode="decimal" placeholder="fx 5.000" autocomplete="off" enterkeyhint="next" aria-describedby="amount-err" class="num">
+      </div>
+      <div class="field">
+        <label for="serial">Serienr. <span class="label">(valgfrit)</span></label>
+        <input id="serial" type="text" autocomplete="off" autocapitalize="characters" enterkeyhint="done" placeholder="stel-/serienr.">
+      </div>
     </div>
+    <p id="amount-err" class="err" role="alert" hidden>Skriv beløbet som fx 5000 eller 5.000,50</p>
+    <fieldset class="field chips" id="pay">
+      <legend>Betalt med <span class="label">(valgfrit)</span></legend>
+      <label><input type="radio" name="pay" value="MobilePay"><span>MobilePay</span></label>
+      <label><input type="radio" name="pay" value="Kontant"><span>Kontant</span></label>
+      <label><input type="radio" name="pay" value="Bankoverførsel"><span>Bank</span></label>
+    </fieldset>
+    <details class="field party" id="buyer-box">
+      <summary><span class="label">Køber (dig)</span><span id="buyer-sum"></span><span class="edit">Ret</span></summary>
+      <div class="party-fields">
+        <input id="buyer-name" type="text" autocomplete="name" placeholder="Dit fulde navn" aria-label="Købers fulde navn">
+        <input id="buyer-addr" type="text" autocomplete="street-address" placeholder="Din adresse (valgfrit)" aria-label="Købers adresse, valgfrit">
+        <p class="label">Huskes på telefonen til næste gang.</p>
+      </div>
+    </details>
     <div class="sign">
       <div class="label num" id="new-date"></div>
+      <p class="label" style="margin-top:8px">Sælger udfylder</p>
+      <input id="seller-name" type="text" autocomplete="off" autocapitalize="words" placeholder="Sælgers fulde navn" aria-label="Sælgers fulde navn">
+      <input id="seller-addr" type="text" autocomplete="off" placeholder="Sælgers adresse (valgfrit)" aria-label="Sælgers adresse, valgfrit">
       <p id="confirm-text"></p>
       <div class="sigrow"><span class="label" id="sig-label">Sælgers underskrift</span><button type="button" id="sig-clear" aria-label="Ryd underskrift">Ryd</button></div>
       <canvas class="sig" id="sig" role="img" aria-labelledby="sig-label"></canvas>
@@ -168,6 +214,7 @@
       <div class="tear" aria-hidden="true"><span></span></div>
       <img class="main" id="d-photo" alt="Billede af varen">
       <div class="total" id="d-amount-row"><span class="label">Beløb</span><b class="num" id="d-amount"></b></div>
+      <dl class="facts" id="d-facts"></dl>
       <p class="confirm" id="d-confirm"></p>
       <img class="sig" id="d-sig" alt="Sælgers underskrift">
       <div class="label" style="margin-top:6px">Sælgers underskrift</div>

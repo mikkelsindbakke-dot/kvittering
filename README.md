@@ -19,3 +19,15 @@ En kvittering kan ikke redigeres efter den er gemt, kun slettes.
 - `sw.js` – virker uden net. **Hæv `VERSION` ved hver udgivelse.**
 
 Lokalt: `python3 -m http.server` og åbn http://localhost:8000.
+
+## Fra web-app til rigtig app (App Store / Google Play)
+Appen er bygget som rene statiske filer uden server, så den kan pakkes med [Capacitor](https://capacitorjs.com) uden omskrivning:
+
+1. `npm init -y && npm i @capacitor/core @capacitor/cli @capacitor/ios @capacitor/android`
+2. Flyt webfilerne til `www/` (eller sæt `webDir: "."` i `capacitor.config.json`).
+3. `npx cap init Kvittering dk.kvittering.app --web-dir www`, derefter `npx cap add ios` og `npx cap add android`.
+4. Åbn i Xcode / Android Studio (`npx cap open ios`) og byg.
+
+Kræver Apple Developer-konto (99 USD/år) og Google Play-konto (25 USD én gang). IndexedDB, kamera via `<input capture>`, `navigator.share` og canvas virker i Capacitors webview. Ved pakning: tilføj `NSCameraUsageDescription` i iOS' Info.plist.
+
+Bemærk: kvitteringerne ligger i browserens lager. Data fra web-versionen flyttes **ikke** automatisk ind i en installeret app – brugerne skal dele/eksportere først, eller der skal bygges sky-backup.

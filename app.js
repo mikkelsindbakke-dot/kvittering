@@ -1,6 +1,7 @@
 import { defaultName, fmtDateLong, fmtKr, parseAmount, confirmText } from './lib.js';
 
 const $ = id => document.getElementById(id);
+const say = text => { $('status').textContent = text; }; // læses op af VoiceOver/TalkBack
 
 // ---------- Lagring (IndexedDB, kun på telefonen) ----------
 const dbp = new Promise((res, rej) => {
@@ -15,12 +16,12 @@ async function store(mode, fn) {
     const tx = db.transaction('receipts', mode);
     const req = fn(tx.objectStore('receipts'));
     tx.oncomplete = () => res(req.result);
-    tx.onerror = () => rej(tx.error);
+    tx.onerror = tx.onabort = () => rej(tx.error ?? new Error('Lageret er fuldt eller utilgængeligt'));
   });
 }
 const allReceipts = () => store('readonly', s => s.getAll());
 const getReceipt = id => store('readonly', s => s.get(id));
-const putReceipt = r => store('readwrite', s => s.add(r)); // add, ikke put: en gemt kvittering overskrives aldrig
+const addReceipt = r => store('readwrite', s => s.add(r)); // add, ikke put: en gemt kvittering overskrives aldrig
 const deleteReceipt = id => store('readwrite', s => s.delete(id));
 
 navigator.storage?.persist?.();
@@ -29,119 +30,185 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 $('install-hint').hidden = standalone || !/iPhone|iPad/.test(navigator.userAgent);
 
-// ---------- Underskriftsfelt ----------
-const sig = $('sig');
-const sctx = sig.getContext('2d');
-let hasInk = false, drawing = false;
-function sizeSig() {
-  const dpr = devicePixelRatio || 1;
-  sig.width = sig.clientWidth * dpr;
-  sig.height = sig.clientHeight * dpr;
-  sctx.scale(dpr, dpr);
-  sctx.lineWidth = 2.5; sctx.lineCap = sctx.lineJoin = 'round'; sctx.strokeStyle = '#111';
-  hasInk = false; updateSave();
-}
-const pt = e => { const b = sig.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-sig.addEventListener('pointerdown', e => {
-  drawing = true; sig.setPointerCapture(e.pointerId);
-  const [x, y] = pt(e); sctx.beginPath(); sctx.moveTo(x, y); sctx.lineTo(x + 0.1, y); sctx.stroke();
-  hasInk = true; updateSave();
-});
-sig.addEventListener('pointermove', e => {
-  if (!drawing) return;
-  for (const ev of e.getCoalescedEvents?.() ?? [e]) { const [x, y] = pt(ev); sctx.lineTo(x, y); }
-  sctx.stroke();
-});
-for (const t of ['pointerup', 'pointercancel']) sig.addEventListener(t, () => { drawing = false; });
-$('sig-clear').onclick = sizeSig;
-
-// ---------- Ny kvittering ----------
-let photoBlob = null, newDate = null;
-
-function resetNew() {
-  photoBlob = null; newDate = new Date();
-  $('photo-box').textContent = 'Tag billede af varen';
-  $('amount').value = ''; $('name').value = ''; $('amount-err').hidden = true;
-  $('name').placeholder = defaultName(newDate);
-  $('new-date').textContent = fmtDateLong(newDate);
-  updateConfirm();
-  requestAnimationFrame(sizeSig); // canvas har først en størrelse, når sektionen er synlig
-}
-
-function updateConfirm() {
-  const a = parseAmount($('amount').value);
-  $('amount-err').hidden = !Number.isNaN(a);
-  $('confirm-text').textContent = confirmText(Number.isNaN(a) ? null : a);
-  updateSave();
-}
-function updateSave() {
-  $('save').disabled = !(photoBlob && hasInk && !Number.isNaN(parseAmount($('amount').value)));
-}
-$('amount').addEventListener('input', updateConfirm);
-
-$('photo-input').onchange = async e => {
-  const file = e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  try {
-    photoBlob = await shrink(file, 1600);
-  } catch {
-    alert('Billedet kunne ikke læses. Prøv igen.');
-    return;
-  }
-  const img = new Image(); img.src = URL.createObjectURL(photoBlob); img.alt = 'Billede af varen';
-  $('photo-box').replaceChildren(img);
-  updateSave();
-};
+// ---------- Billeder ----------
+const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+const toBlob = (c, type, q) => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('Billedet kunne ikke laves')), type, q));
 
 // Gør billedet mindre før det gemmes (et telefonfoto er 3-5 MB).
-async function shrink(file, max) {
-  const img = await loadImg(URL.createObjectURL(file));
+async function shrink(blob, max, q = 0.85) {
+  const img = await loadImg(URL.createObjectURL(blob));
+  URL.revokeObjectURL(img.src);
   const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
   const c = document.createElement('canvas');
   c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  URL.revokeObjectURL(img.src);
-  return toBlob(c, 'image/jpeg', 0.85);
+  return toBlob(c, 'image/jpeg', q);
 }
-const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-const toBlob = (c, type, q) => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('toBlob')), type, q));
 
-$('save').onclick = async () => {
-  $('save').disabled = true;
-  const amount = parseAmount($('amount').value);
-  const r = {
-    id: crypto.randomUUID(),
-    name: $('name').value.trim() || defaultName(newDate),
-    createdAt: newDate.toISOString(),
-    amount,
-    confirmText: confirmText(amount), // ordret som sælger så den
-    photo: photoBlob,
-    signature: await toBlob(sig, 'image/png'),
-  };
-  try {
-    await putReceipt(r);
-  } catch (err) {
-    alert('Kvitteringen kunne ikke gemmes: ' + err.message);
-    updateSave();
-    return;
-  }
-  location.replace('#k/' + r.id);
-};
-
-// ---------- Oversigt ----------
 const urls = [];
 const objUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; };
 
+// ---------- Underskriftsfelt ----------
+const sig = $('sig');
+const sctx = sig.getContext('2d');
+let hasInk = false, drawing = false, ink = 0, last = null;
+
+function setupSig(keep) {
+  const dpr = devicePixelRatio || 1;
+  const w = sig.clientWidth, h = sig.clientHeight;
+  if (!w) return; // skjult: sættes op, når den vises
+  let old = null;
+  if (keep && sig.width) { old = document.createElement('canvas'); old.width = sig.width; old.height = sig.height; old.getContext('2d').drawImage(sig, 0, 0); }
+  sig.width = w * dpr; sig.height = h * dpr;
+  if (old) sctx.drawImage(old, 0, 0, sig.width, sig.height);
+  sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sctx.lineWidth = 2.5; sctx.lineCap = sctx.lineJoin = 'round'; sctx.strokeStyle = '#111';
+}
+function clearSig() { setupSig(false); hasInk = false; ink = 0; updateSave(); }
+// Drejes telefonen, skaleres underskriften med i stedet for at forsvinde.
+let sigW = 0;
+new ResizeObserver(() => { if (sig.clientWidth && sig.clientWidth !== sigW) { setupSig(sigW > 0); sigW = sig.clientWidth; } }).observe(sig);
+
+const pt = e => { const b = sig.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+sig.addEventListener('pointerdown', e => {
+  drawing = true; sig.setPointerCapture(e.pointerId);
+  last = pt(e);
+  sctx.beginPath(); sctx.moveTo(...last); sctx.lineTo(last[0] + 0.1, last[1]); sctx.stroke();
+});
+sig.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  sctx.beginPath(); sctx.moveTo(...last);
+  for (const ev of e.getCoalescedEvents?.() ?? [e]) {
+    const p = pt(ev);
+    ink += Math.hypot(p[0] - last[0], p[1] - last[1]);
+    sctx.lineTo(...p); last = p;
+  }
+  sctx.stroke(); // kun det nye stykke tegnes, så stregen ikke bliver tungere
+  if (!hasInk && ink > 30) { hasInk = true; updateSave(); } // et enkelt tryk er ikke en underskrift
+});
+for (const t of ['pointerup', 'pointercancel']) sig.addEventListener(t, () => { drawing = false; });
+$('sig-clear').onclick = clearSig;
+
+// ---------- Ny kvittering ----------
+let photoBlob = null, newDate = null, saving = false;
+const CAMERA = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
+
+function resetNew() {
+  photoBlob = null; newDate = new Date(); saving = false;
+  const box = $('photo-box');
+  box.classList.remove('has');
+  box.innerHTML = CAMERA + '<span>Tag billede af varen</span>';
+  $('amount').value = ''; $('name').value = '';
+  $('name').placeholder = defaultName(newDate);
+  $('new-date').textContent = fmtDateLong(newDate);
+  updateConfirm();
+  requestAnimationFrame(clearSig); // canvas har først en størrelse, når sektionen er synlig
+}
+
+function updateConfirm() {
+  const a = parseAmount($('amount').value);
+  const bad = Number.isNaN(a);
+  $('amount-err').hidden = !bad;
+  $('amount').setAttribute('aria-invalid', bad);
+  $('confirm-text').textContent = confirmText(bad ? null : a);
+  updateSave();
+}
+function missing() {
+  const m = [];
+  if (!photoBlob) m.push('billede');
+  if (!hasInk) m.push('underskrift');
+  if (Number.isNaN(parseAmount($('amount').value))) m.push('gyldigt beløb');
+  return m;
+}
+function updateSave() {
+  const m = missing();
+  $('save').setAttribute('aria-disabled', m.length > 0 || saving);
+  $('save-why').textContent = m.length ? 'Mangler: ' + m.join(', ') : '';
+}
+$('amount').addEventListener('input', updateConfirm);
+$('amount').addEventListener('keydown', e => { if (e.key === 'Enter') $('name').focus(); });
+$('name').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+
+$('photo-box').onclick = () => $('photo-input').click();
+$('photo-input').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const box = $('photo-box');
+  box.textContent = 'Behandler billede…';
+  try {
+    photoBlob = await shrink(file, 1600);
+  } catch {
+    photoBlob = null;
+    box.innerHTML = CAMERA + '<span>Billedet kunne ikke læses. Prøv igen.</span>';
+    updateSave();
+    return;
+  }
+  const img = new Image(); img.src = URL.createObjectURL(photoBlob); img.alt = 'Billede af varen. Tryk for at tage et nyt';
+  box.classList.add('has');
+  box.replaceChildren(img);
+  updateSave();
+};
+
+$('save').onclick = async () => {
+  const m = missing();
+  if (m.length) { // forklar i stedet for at gøre ingenting
+    say('Mangler: ' + m.join(', '));
+    (m[0] === 'billede' ? $('photo-box') : m[0] === 'underskrift' ? sig : $('amount')).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  if (saving) return;
+  saving = true; updateSave();
+  try {
+    const amount = parseAmount($('amount').value);
+    await addReceipt({
+      id: crypto.randomUUID(),
+      name: $('name').value.trim() || defaultName(newDate),
+      createdAt: newDate.toISOString(),
+      amount,
+      confirmText: confirmText(amount), // ordret som sælger så den
+      photo: photoBlob,
+      thumb: await shrink(photoBlob, 192, 0.8),
+      signature: await toBlob(sig, 'image/png'),
+    });
+  } catch (err) {
+    saving = false; updateSave();
+    alert('Kvitteringen kunne ikke gemmes: ' + err.message);
+    return;
+  }
+  say('Kvittering gemt');
+  await showSaved();
+  goHome();
+};
+
+// Stort "Gemt"-flueben, der forsvinder af sig selv.
+function showSaved() {
+  const el = $('saved');
+  el.hidden = false;
+  navigator.vibrate?.(20);
+  const ms = matchMedia('(prefers-reduced-motion: reduce)').matches ? 900 : 1300;
+  return new Promise(res => setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => { el.hidden = true; el.classList.remove('out'); res(); }, 250);
+  }, ms));
+}
+
+// ---------- Oversigt ----------
+let listScroll = 0;
 async function renderList() {
   const items = (await allReceipts()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   $('empty').hidden = items.length > 0;
+  $('count').textContent = items.length ? `${items.length} stk.` : '';
   $('list').replaceChildren(...items.map(r => {
     const li = document.createElement('li');
-    li.innerHTML = `<a href="#k/${r.id}"><img alt=""><span><b></b><span class="muted"></span></span></a>`;
-    li.querySelector('img').src = objUrl(r.photo);
-    li.querySelector('b').textContent = r.name;
-    li.querySelector('.muted').textContent = fmtDateLong(new Date(r.createdAt)) + (r.amount == null ? '' : ' · ' + fmtKr(r.amount));
+    const a = document.createElement('a');
+    a.className = 'card-link'; a.href = '#k/' + r.id;
+    a.innerHTML = '<img alt="" loading="lazy" decoding="async"><span class="t"><b></b><span class="label num"></span></span><span class="amt num"></span>';
+    a.querySelector('img').src = objUrl(r.thumb ?? r.photo); // ældre kvitteringer har ingen thumb
+    a.querySelector('b').textContent = r.name;
+    a.querySelector('.label').textContent = fmtDateLong(new Date(r.createdAt));
+    a.querySelector('.amt').textContent = r.amount == null ? '' : fmtKr(r.amount);
+    li.append(a);
     return li;
   }));
 }
@@ -149,7 +216,7 @@ async function renderList() {
 // ---------- Én kvittering ----------
 async function renderDetail(id) {
   const r = await getReceipt(id);
-  if (!r) { location.replace('#'); return; }
+  if (!r) return false;
   $('d-name').textContent = r.name;
   $('d-photo').src = objUrl(r.photo);
   $('d-sig').src = objUrl(r.signature);
@@ -159,56 +226,86 @@ async function renderDetail(id) {
   $('d-confirm').textContent = r.confirmText;
   $('d-delete').onclick = async () => {
     if (!confirm(`Slet "${r.name}"? Det kan ikke fortrydes.`)) return;
-    await deleteReceipt(r.id);
-    location.replace('#');
+    try { await deleteReceipt(r.id); } catch (err) { alert('Kunne ikke slette: ' + err.message); return; }
+    say('Kvittering slettet');
+    goHome();
   };
+
   // Billedet laves på forhånd: iOS kræver, at navigator.share kaldes direkte fra trykket.
-  const filePromise = shareFile(r);
+  const btn = $('d-share');
   let file = null;
-  filePromise.then(f => { file = f; });
-  $('d-share').onclick = async () => {
+  btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Forbereder…';
+  shareFile(r).then(f => { file = f; btn.setAttribute('aria-disabled', 'false'); btn.textContent = 'Del kvittering'; },
+                    () => { btn.textContent = 'Kan ikke dele'; });
+  btn.onclick = async () => {
+    if (!file) return;
     try {
-      const f = file ?? await filePromise;
-      if (navigator.canShare?.({ files: [f] })) await navigator.share({ files: [f], title: r.name });
-      else { const a = document.createElement('a'); a.href = objUrl(f); a.download = f.name; a.click(); }
+      if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: r.name });
+      else { const a = document.createElement('a'); a.href = objUrl(file); a.download = file.name; a.click(); }
     } catch (err) {
       if (err.name !== 'AbortError') alert('Kunne ikke dele: ' + err.message);
     }
   };
+  return true;
 }
 
-// Samler kvitteringen til ét billede, der kan sendes på SMS/mail.
+// Samler kvitteringen til ét billede i samme stil som skærmen, så det kan sendes på SMS/mail.
 async function shareFile(r) {
-  const W = 1080, P = 60;
+  const W = 1080, M = 48, P = 64, CW = W - 2 * M, IW = W - 2 * M - 2 * P;
   const photo = await loadImg(objUrl(r.photo));
   const signature = await loadImg(objUrl(r.signature));
-  const ph = Math.round(photo.naturalHeight * (W - 2 * P) / photo.naturalWidth);
-  const sh = Math.round(signature.naturalHeight * (W - 2 * P) / signature.naturalWidth);
+  const ph = Math.round(IW * 3 / 4);
+  const sh = Math.round(signature.naturalHeight * IW / signature.naturalWidth);
   const c = document.createElement('canvas');
   const x = c.getContext('2d');
-  const font = (size, weight = 400) => `${weight} ${size}px -apple-system, system-ui, sans-serif`;
+  const font = (size, weight = 400) => `${weight} ${size}px -apple-system, system-ui, "Segoe UI", Roboto, sans-serif`;
   x.font = font(34);
-  const lines = wrap(x, r.confirmText, W - 2 * P);
-  c.width = W;
-  c.height = P + 60 + 20 + ph + 40 + 44 * 2 + 30 + lines.length * 46 + 20 + sh + 50 + P;
+  const lines = wrap(x, r.confirmText, IW);
+  const hasAmt = r.amount != null;
+  const cardH = P + 150 + 30 + 60 + 40 + 40 + 40 + ph + (hasAmt ? 32 + 110 : 0) + 40 + lines.length * 48 + 20 + sh + 16 + 40 + P;
+  c.width = W; c.height = cardH + 2 * M;
 
-  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-  x.fillStyle = '#111'; x.textBaseline = 'top';
-  let y = P;
-  x.font = font(52, 700); x.fillText(r.name, P, y); y += 80;
-  x.drawImage(photo, P, y, W - 2 * P, ph); y += ph + 40;
-  x.font = font(34);
-  x.fillText('Dato: ' + fmtDateLong(new Date(r.createdAt)), P, y); y += 44;
-  if (r.amount != null) x.fillText('Beløb: ' + fmtKr(r.amount), P, y);
-  y += 44 + 30;
-  for (const l of lines) { x.fillText(l, P, y); y += 46; }
+  x.fillStyle = '#EFF1EE'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#fff'; rrect(x, M, M, CW, cardH, 48); x.fill();
+  x.textBaseline = 'top'; x.textAlign = 'center';
+  let y = M + P;
+  // flueben
+  x.fillStyle = '#E3F1DA'; x.beginPath(); x.arc(W / 2, y + 75, 75, 0, 7); x.fill();
+  x.fillStyle = '#4E9A2F'; x.beginPath(); x.arc(W / 2, y + 75, 54, 0, 7); x.fill();
+  x.strokeStyle = '#fff'; x.lineWidth = 12; x.lineCap = x.lineJoin = 'round';
+  x.beginPath(); x.moveTo(W / 2 - 24, y + 76); x.lineTo(W / 2 - 7, y + 93); x.lineTo(W / 2 + 27, y + 58); x.stroke();
+  y += 150 + 30;
+  x.fillStyle = '#1A1D1B'; x.font = font(48, 700); x.fillText(r.name, W / 2, y, IW); y += 60;
+  x.fillStyle = '#62665F'; x.font = font(32); x.fillText(fmtDateLong(new Date(r.createdAt)), W / 2, y); y += 40 + 40;
+  // riv-af-linje
+  x.strokeStyle = '#DCE0DA'; x.lineWidth = 3; x.setLineDash([16, 12]);
+  x.beginPath(); x.moveTo(M + P, y); x.lineTo(W - M - P, y); x.stroke(); x.setLineDash([]);
+  x.fillStyle = '#EFF1EE';
+  for (const cx of [M, W - M]) { x.beginPath(); x.arc(cx, y, 22, 0, 7); x.fill(); }
+  y += 40;
+  x.save(); rrect(x, M + P, y, IW, ph, 32); x.clip();
+  const k = Math.max(IW / photo.naturalWidth, ph / photo.naturalHeight); // "cover"
+  x.drawImage(photo, M + P + (IW - photo.naturalWidth * k) / 2, y + (ph - photo.naturalHeight * k) / 2, photo.naturalWidth * k, photo.naturalHeight * k);
+  x.restore(); y += ph;
+  x.textAlign = 'left';
+  if (hasAmt) {
+    y += 32;
+    x.fillStyle = '#F4F6F3'; rrect(x, M + P, y, IW, 110, 28); x.fill();
+    x.fillStyle = '#62665F'; x.font = font(30, 500); x.textBaseline = 'middle'; x.fillText('Beløb', M + P + 32, y + 55);
+    x.fillStyle = '#1A1D1B'; x.font = font(52, 700); x.textAlign = 'right'; x.fillText(fmtKr(r.amount), W - M - P - 32, y + 55);
+    x.textAlign = 'left'; x.textBaseline = 'top'; y += 110;
+  }
+  y += 40;
+  x.fillStyle = '#1A1D1B'; x.font = font(34);
+  for (const l of lines) { x.fillText(l, M + P, y); y += 48; }
   y += 20;
-  x.drawImage(signature, P, y, W - 2 * P, sh); y += sh;
-  x.fillRect(P, y, W - 2 * P, 3); y += 14;
-  x.font = font(28); x.fillStyle = '#666'; x.fillText('Sælgers underskrift', P, y);
+  x.drawImage(signature, M + P, y, IW, sh); y += sh;
+  x.fillRect(M + P, y, IW, 2); y += 16;
+  x.fillStyle = '#62665F'; x.font = font(28, 500); x.fillText('Sælgers underskrift', M + P, y);
 
   return new File([await toBlob(c, 'image/jpeg', 0.9)], r.name.replace(/[^\wæøåÆØÅ .-]/g, '') + '.jpg', { type: 'image/jpeg' });
 }
+function rrect(x, l, t, w, h, rad) { x.beginPath(); x.roundRect ? x.roundRect(l, t, w, h, rad) : x.rect(l, t, w, h); }
 function wrap(ctx, text, max) {
   const out = []; let line = '';
   for (const w of text.split(' ')) {
@@ -219,16 +316,33 @@ function wrap(ctx, text, max) {
 }
 
 // ---------- Navigation ----------
+// Tilbage til forsiden uden at efterlade en ekstra historik-post (Androids tilbage-knap / iOS-swipe).
+let cameFromList = false;
+function goHome() { if (cameFromList) history.back(); else location.replace('#'); }
+$('new-btn').onclick = () => { location.hash = 'ny'; };
+for (const b of document.querySelectorAll('[data-home]')) b.onclick = goHome;
+
+const TITLES = { list: 'Kvitteringer', new: 'Ny kvittering' };
+let prevHash = location.hash.slice(1), firstRoute = true;
 async function route() {
-  urls.splice(0).forEach(URL.revokeObjectURL);
   const h = location.hash.slice(1);
-  $('v-list').hidden = h !== '';
-  $('v-new').hidden = h !== 'ny';
-  $('v-detail').hidden = !h.startsWith('k/');
-  scrollTo(0, 0);
-  if (h === 'ny') resetNew();
-  else if (h.startsWith('k/')) await renderDetail(h.slice(2));
+  if (prevHash === '') listScroll = scrollY;
+  cameFromList = prevHash === '' && h !== '';
+  prevHash = h;
+  urls.splice(0).forEach(URL.revokeObjectURL);
+
+  let view = 'list';
+  if (h === 'ny') { view = 'new'; }
+  else if (h.startsWith('k/')) { view = 'detail'; if (!(await renderDetail(h.slice(2)))) { location.replace('#'); return; } }
   else await renderList();
+
+  // Vis først, når indholdet er sat, så gammelt indhold ikke blinker.
+  for (const v of ['list', 'new', 'detail']) $('v-' + v).hidden = v !== view;
+  if (view === 'new') resetNew();
+  document.title = TITLES[view] ?? $('d-name').textContent;
+  scrollTo(0, view === 'list' ? listScroll : 0);
+  if (!firstRoute) $('v-' + view).querySelector('h1').focus({ preventScroll: true }); // skærmlæser starter ved overskriften
+  firstRoute = false;
 }
 addEventListener('hashchange', route);
 route();

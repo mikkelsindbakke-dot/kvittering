@@ -329,6 +329,11 @@ async function openSign(s) {
     if (!res.ok) throw new Error();
     deal = await unseal(await res.arrayBuffer(), rm.key);
   } catch { return 'Handlen kunne ikke hentes. Tjek internettet og prøv igen.'; }
+  // Data fra et link: tjek formen, så et lavet link ikke kan få sælgers telefon til at hente fremmede adresser.
+  const str = v => v == null || typeof v === 'string';
+  if (!/^data:image\/jpeg;base64,/.test(deal?.photo) || !(deal.amount == null || Number.isFinite(deal.amount))
+      || ![deal.what, deal.serial, deal.payment, deal.buyer?.name, deal.buyer?.address].every(str))
+    return 'Linket indeholder en ugyldig handel. Bed køber om at sende et nyt.';
   signing = { rm, deal };
   // Udfyld købers felter i den skjulte formular, så bekræftelsesteksten og tjekket genbruges.
   newDate = new Date(); saving = false;

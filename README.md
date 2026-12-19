@@ -31,3 +31,9 @@ Appen er bygget som rene statiske filer uden server, så den kan pakkes med [Cap
 Kræver Apple Developer-konto (99 USD/år) og Google Play-konto (25 USD én gang). IndexedDB, kamera via `<input capture>`, `navigator.share` og canvas virker i Capacitors webview. Ved pakning: tilføj `NSCameraUsageDescription` i iOS' Info.plist.
 
 Bemærk: kvitteringerne ligger i browserens lager. Data fra web-versionen flyttes **ikke** automatisk ind i en installeret app – brugerne skal dele/eksportere først, eller der skal bygges sky-backup.
+
+## Underskrift på afstand
+
+"Send et link" lægger handlen krypteret (AES-GCM) på en lille Cloudflare Worker (`relay/worker.js`, KV-lager låst til EU). Nøglen står kun i linkets `#`-del og når aldrig serveren. Sælger åbner linket, skriver under, og køberens app henter selv underskriften næste gang den åbnes. Alt slettes efter 7 dage, eller når køber har hentet underskriften.
+
+Udgiv serveren: `cd relay && npx wrangler deploy` (kræver `npx wrangler login`).

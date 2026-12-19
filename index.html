@@ -95,6 +95,11 @@
   .facts { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:16px 0 0; }
   .facts dt { font-size:13px; line-height:24px; font-weight:500; color:var(--muted); }
   .facts dd { margin:0; overflow-wrap:anywhere; }
+  .remote { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:16px; padding:4px 4px 4px 14px;
+            background:var(--total); border-radius:14px; font-size:15px; }
+  .link { color:var(--accent); padding:0 10px; text-decoration:underline; text-underline-offset:3px; }
+  .wait { color:var(--accent); }
+  .empty h1 { color:var(--ink); margin-bottom:8px; }
   .sign { background:var(--card); border-radius:20px; padding:16px; margin:16px 0 4px; box-shadow:var(--shadow); }
   .sign p { margin:4px 0 8px; }
   .sigrow { display:flex; justify-content:space-between; align-items:center; }
@@ -187,7 +192,8 @@
         <p class="label">Huskes på telefonen til næste gang.</p>
       </div>
     </details>
-    <div class="sign">
+    <div class="remote" id="remote-row"><span class="muted">Er sælger ikke til stede?</span><button type="button" class="link" id="remote-btn">Send et link</button></div>
+    <div class="sign" id="sign-card">
       <div class="label num" id="new-date"></div>
       <p class="label" style="margin-top:8px">Sælger udfylder</p>
       <input id="seller-name" type="text" autocomplete="off" autocapitalize="words" placeholder="Sælgers fulde navn" aria-label="Sælgers fulde navn">
@@ -207,7 +213,7 @@
     <button class="back" data-home><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Kvitteringer</button>
     <article class="ticket">
       <div class="ticket-top">
-        <svg class="badge" viewBox="0 0 120 120" aria-hidden="true"><circle class="halo" cx="60" cy="60" r="58"/><circle class="dot" cx="60" cy="60" r="42"/><path class="tick" d="M41 61l13 13 26-27"/></svg>
+        <svg class="badge" id="d-badge" viewBox="0 0 120 120" aria-hidden="true"><circle class="halo" cx="60" cy="60" r="58"/><circle class="dot" cx="60" cy="60" r="42"/><path class="tick" d="M41 61l13 13 26-27"/></svg>
         <h1 id="d-name" tabindex="-1"></h1>
         <div class="muted num" id="d-date"></div>
       </div>
@@ -216,12 +222,39 @@
       <div class="total" id="d-amount-row"><span class="label">Beløb</span><b class="num" id="d-amount"></b></div>
       <dl class="facts" id="d-facts"></dl>
       <p class="confirm" id="d-confirm"></p>
-      <img class="sig" id="d-sig" alt="Sælgers underskrift">
-      <div class="label" style="margin-top:6px">Sælgers underskrift</div>
+      <p class="confirm wait" id="d-wait" hidden></p>
+      <div id="d-sig-box"><img class="sig" id="d-sig" alt="Sælgers underskrift">
+      <div class="label" style="margin-top:6px">Sælgers underskrift</div></div>
     </article>
     <div class="detail-actions">
       <button class="primary" id="d-share" aria-disabled="true">Forbereder…</button>
       <button class="secondary danger" id="d-delete">Slet kvittering</button>
+    </div>
+  </section>
+
+  <!-- Sælger åbner et link (underskrift på afstand) -->
+  <section id="v-sign" aria-labelledby="h-sign" hidden>
+    <h1 id="h-sign" tabindex="-1">Bekræft salg</h1>
+    <p id="s-intro" style="margin-top:0"></p>
+    <article class="ticket">
+      <img class="main" id="s-photo" alt="Billede af varen">
+      <div class="total" id="s-amount-row"><span class="label">Beløb</span><b class="num" id="s-amount"></b></div>
+      <dl class="facts" id="s-facts"></dl>
+    </article>
+    <div id="s-slot"></div>
+    <p class="label">Navn, adresse og underskrift sendes krypteret til køber. Serveren kan ikke læse dem og sletter dem senest efter 7 dage.</p>
+    <div class="bar">
+      <p id="sign-why" class="why muted"></p>
+      <button class="primary" id="sign-send" aria-disabled="true" aria-describedby="sign-why">Underskriv og send</button>
+    </div>
+  </section>
+
+  <!-- Besked (tak / linket virker ikke) -->
+  <section id="v-msg" aria-labelledby="m-title" hidden>
+    <div class="empty">
+      <svg viewBox="0 0 120 120" aria-hidden="true" id="m-badge"><circle class="halo" cx="60" cy="60" r="58"/><circle class="dot" cx="60" cy="60" r="42"/><path class="tick" d="M41 61l13 13 26-27"/></svg>
+      <h1 id="m-title" tabindex="-1"></h1>
+      <p id="m-text"></p>
     </div>
   </section>
 </main>
@@ -229,7 +262,7 @@
 <div id="saved" class="saved" hidden>
   <div class="saved-badge">
     <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="halo" cx="60" cy="60" r="58"/><circle class="dot" cx="60" cy="60" r="42"/><path class="tick" d="M41 61l13 13 26-27"/></svg>
-    <p>Kvittering gemt</p>
+    <p id="saved-text">Kvittering gemt</p>
   </div>
 </div>
 <div id="status" class="sr-only" role="status" aria-live="polite"></div>

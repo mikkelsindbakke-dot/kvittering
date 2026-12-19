@@ -1,3 +1,5 @@
 .playwright-mcp/
 .DS_Store
 docs/
+relay/.wrangler/
+relay/node_modules/

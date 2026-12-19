@@ -23,3 +23,19 @@ assert.equal(confirmText({ seller: ' Ole Hansen ', buyer: 'Mikkel', what: 'Poké
   'Jeg, Ole Hansen, bekræfter at have solgt Pokémon booster box til Mikkel for 5.000 kr., og at beløbet er modtaget.');
 
 console.log('ok');
+
+// Underskrift på afstand
+import { newRemote, parseRemote, seal, unseal } from './lib.js';
+{
+  const r = newRemote();
+  assert.match(r.id, /^[\w-]{22}$/); assert.match(r.key, /^[\w-]{43}$/);
+  assert.deepEqual(parseRemote(`${r.id}.${r.key}`), r);
+  assert.equal(parseRemote('kort.nøgle'), null);
+  const data = { what: 'Pokémon booster box', amount: 5000, photo: 'data:image/jpeg;base64,' + 'A'.repeat(200000) };
+  const box = await seal(data, r.key);
+  assert.deepEqual(await unseal(box.buffer, r.key), data);
+  await assert.rejects(unseal(box.buffer, newRemote().key)); // forkert nøgle kan ikke åbne
+  const tampered = box.slice(); tampered[20] ^= 1;
+  await assert.rejects(unseal(tampered.buffer, r.key)); // ændrede data opdages
+}
+console.log('remote ok');

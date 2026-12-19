@@ -1,4 +1,6 @@
-import { defaultName, fmtDateLong, fmtKr, parseAmount, confirmText } from './lib.js';
+import { defaultName, fmtDateLong, fmtKr, parseAmount, confirmText, newRemote, parseRemote, seal, unseal } from './lib.js';
+
+const RELAY = 'https://kvittering-relay.mikkelsindbakke.workers.dev'; // relay/worker.js
 
 const $ = id => document.getElementById(id);
 const say = text => { $('status').textContent = text; }; // læses op af VoiceOver/TalkBack
@@ -22,6 +24,7 @@ async function store(mode, fn) {
 const allReceipts = () => store('readonly', s => s.getAll());
 const getReceipt = id => store('readonly', s => s.get(id));
 const addReceipt = r => store('readwrite', s => s.add(r)); // add, ikke put: en gemt kvittering overskrives aldrig
+const completeReceipt = r => store('readwrite', s => s.put(r)); // kun når en ventende kvittering får sælgers underskrift
 const deleteReceipt = id => store('readwrite', s => s.delete(id));
 
 navigator.storage?.persist?.();
@@ -32,6 +35,7 @@ $('install-hint').hidden = standalone || !/iPhone|iPad/.test(navigator.userAgent
 
 // ---------- Billeder ----------
 const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+const dataUrl = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = () => rej(f.error); f.readAsDataURL(b); });
 const toBlob = (c, type, q) => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('Billedet kunne ikke laves')), type, q));
 
 // Gør billedet mindre før det gemmes (et telefonfoto er 3-5 MB).
@@ -94,7 +98,7 @@ let photoBlob = null, newDate = null, saving = false;
 const CAMERA = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
 
 function resetNew() {
-  photoBlob = null; newDate = new Date(); saving = false;
+  photoBlob = null; newDate = new Date(); saving = false; remote = null;
   const box = $('photo-box');
   box.classList.remove('has');
   box.innerHTML = CAMERA + '<span>Tag billede af varen</span>';
@@ -131,8 +135,18 @@ function missing() {
 }
 function updateSave() {
   const m = missing();
-  $('save').setAttribute('aria-disabled', m.length > 0 || saving);
-  $('save-why').textContent = m.length ? 'Mangler: ' + m.join(', ') : '';
+  for (const [btn, why] of [['save', 'save-why'], ['sign-send', 'sign-why']]) {
+    $(btn).setAttribute('aria-disabled', m.length > 0 || saving);
+    $(why).textContent = m.length ? 'Mangler: ' + m.join(', ') : '';
+  }
+}
+// Forklar hvad der mangler og gå til det første, i stedet for at gøre ingenting.
+function explain(m) {
+  say('Mangler: ' + m.join(', '));
+  if (m[0] === 'dit navn') $('buyer-box').open = true;
+  const target = { billede: $('photo-box'), underskrift: sig, 'gyldigt beløb': $('amount'), 'dit navn': $('buyer-name'), 'sælgers navn': $('seller-name') }[m[0]];
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (target.tagName === 'INPUT') target.focus({ preventScroll: true });
 }
 for (const id of ['amount', 'name', 'buyer-name', 'seller-name']) $(id).addEventListener('input', updateConfirm);
 $('buyer-name').addEventListener('input', updateBuyerSum);
@@ -164,14 +178,7 @@ $('photo-input').onchange = async e => {
 
 $('save').onclick = async () => {
   const m = missing();
-  if (m.length) { // forklar i stedet for at gøre ingenting
-    say('Mangler: ' + m.join(', '));
-    if (m[0] === 'dit navn') $('buyer-box').open = true;
-    const target = { billede: $('photo-box'), underskrift: sig, 'gyldigt beløb': $('amount'), 'dit navn': $('buyer-name'), 'sælgers navn': $('seller-name') }[m[0]];
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (target.tagName === 'INPUT') target.focus({ preventScroll: true });
-    return;
-  }
+  if (m.length) return explain(m);
   if (saving) return;
   saving = true; updateSave();
   try {
@@ -204,8 +211,9 @@ $('save').onclick = async () => {
 };
 
 // Stort "Gemt"-flueben, der forsvinder af sig selv.
-function showSaved() {
+function showSaved(text = 'Kvittering gemt') {
   const el = $('saved');
+  $('saved-text').textContent = text;
   el.hidden = false;
   navigator.vibrate?.(20);
   const ms = matchMedia('(prefers-reduced-motion: reduce)').matches ? 900 : 1300;
@@ -214,6 +222,158 @@ function showSaved() {
     setTimeout(() => { el.hidden = true; el.classList.remove('out'); res(); }, 250);
   }, ms));
 }
+
+// ---------- Underskrift på afstand ----------
+// Køber lægger handlen krypteret på relay-serveren og deler et link; nøglen står kun i linkets #-del.
+// Køberens app henter selv underskriften, når den åbnes (et link ind i en hjemmeskærms-app virker ikke på iPhone).
+const linkOf = rm => `${location.origin}${location.pathname}#u/${rm.id}.${rm.key}`;
+const relay = (path, init) => fetch(RELAY + path, init);
+
+// Del-arket skal åbnes direkte fra trykket (iOS), så det kaldes før noget andet ventes på.
+async function shareLink(url, what) {
+  const text = `Vil du bekræfte, at du har solgt ${what || 'varen'} til mig? Du skriver under med fingeren, det tager et minut.`;
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Bekræft salg', text, url }); return true; }
+    catch (err) { if (err.name === 'AbortError') return false; }
+  }
+  try { await navigator.clipboard.writeText(url); } catch { prompt('Kopiér linket og send det til sælger:', url); return true; }
+  alert('Linket er kopieret. Send det til sælger på SMS, Messenger eller mail.');
+  return true;
+}
+
+let remote = null; // genbruges, hvis afsendelsen fejler, så et allerede delt link kommer til at virke
+$('remote-btn').onclick = async () => {
+  const m = missing().filter(x => x !== 'sælgers navn' && x !== 'underskrift');
+  if (m.length) return explain(m);
+  if (saving) return;
+  saving = true; updateSave();
+  remote ??= newRemote();
+  const rm = remote, amount = parseAmount($('amount').value);
+  const buyer = { name: val('buyer-name'), address: val('buyer-addr') };
+  const base = { what: val('name'), amount, serial: val('serial'), payment: document.querySelector('[name=pay]:checked')?.value ?? '', buyer, createdAt: newDate.toISOString() };
+  const upload = (async () => {
+    const box = await seal({ ...base, photo: await dataUrl(await shrink(photoBlob, 900, 0.8)) }, rm.key);
+    const res = await relay('/d/' + rm.id, { method: 'PUT', body: box });
+    if (!res.ok && res.status !== 409) throw new Error('serveren svarede ' + res.status); // 409: lagt op ved et tidligere forsøg
+  })();
+  upload.catch(() => {}); // fejlen håndteres nedenfor
+  const shared = await shareLink(linkOf(rm), base.what);
+  try { await upload; } catch (err) {
+    saving = false; updateSave();
+    alert(`Handlen kunne ikke sendes (${err.message}). Tjek internettet og tryk "Send et link" igen.` + (shared ? ' Linket, du allerede har sendt, virker, når det lykkes.' : ''));
+    return;
+  }
+  if (!shared) { // fortrudt: ryd op, så en ændret handel får et nyt link
+    relay('/d/' + rm.id, { method: 'DELETE' }).catch(() => {});
+    remote = null; saving = false; updateSave();
+    return;
+  }
+  try {
+    localStorage.setItem('buyer', JSON.stringify(buyer));
+    await addReceipt({
+      id: crypto.randomUUID(), name: base.what || defaultName(newDate), ...base,
+      seller: null, confirmText: '', photo: photoBlob, thumb: await shrink(photoBlob, 192, 0.8), signature: null, remote: rm,
+    });
+  } catch (err) {
+    saving = false; updateSave();
+    alert('Kvitteringen kunne ikke gemmes: ' + err.message);
+    return;
+  }
+  remote = null;
+  say('Link sendt. Kvitteringen venter på sælgers underskrift.');
+  await showSaved('Link sendt');
+  goHome();
+};
+
+// Hent underskrifter til ventende kvitteringer. Returnerer antal nye.
+let checking = null;
+function checkPending() { return checking ??= doCheck().finally(() => { checking = null; }); }
+async function doCheck() {
+  let n = 0;
+  for (const r of (await allReceipts()).filter(r => r.remote)) {
+    const res = await relay('/r/' + r.remote.id).catch(() => null);
+    if (!res?.ok) continue;
+    try {
+      const a = await unseal(await res.arrayBuffer(), r.remote.key);
+      // Data fra sælgers telefon: tjek formen, før den gemmes.
+      if (typeof a.seller?.name !== 'string' || !a.seller.name.trim() || typeof a.confirmText !== 'string' || !/^data:image\/png;base64,/.test(a.signature)) throw new Error('ugyldigt svar');
+      const { remote: rm, ...rest } = r;
+      await completeReceipt({
+        ...rest, seller: { name: a.seller.name.slice(0, 200), address: String(a.seller.address ?? '').slice(0, 300) },
+        confirmText: a.confirmText.slice(0, 1000), signature: await (await fetch(a.signature)).blob(), signedAt: new Date(a.signedAt || Date.now()).toISOString(),
+      });
+      relay('/d/' + rm.id, { method: 'DELETE' }).catch(() => {});
+      n++;
+    } catch (err) { console.warn('Underskrift kunne ikke læses', err); }
+  }
+  if (n) { say(n === 1 ? 'Sælger har skrevet under' : `${n} sælgere har skrevet under`); navigator.vibrate?.(20); }
+  return n;
+}
+async function refreshPending() {
+  if (!(await checkPending())) return;
+  const h = location.hash.slice(1);
+  if (h === '') renderList();
+  else if (h.startsWith('k/')) renderDetail(h.slice(2));
+}
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshPending(); });
+
+// Sælgers side: åbnet fra linket, typisk i Safari/Chrome på sælgers egen telefon.
+let signing = null;
+async function openSign(s) {
+  const rm = parseRemote(s);
+  if (!rm) return 'Linket er ufuldstændigt. Bed køber om at sende det igen.';
+  let deal;
+  try {
+    const res = await relay('/d/' + rm.id);
+    if (res.status === 404) return 'Linket er udløbet eller allerede brugt. Er det helt nyt, så prøv igen om et minut.';
+    if (!res.ok) throw new Error();
+    deal = await unseal(await res.arrayBuffer(), rm.key);
+  } catch { return 'Handlen kunne ikke hentes. Tjek internettet og prøv igen.'; }
+  signing = { rm, deal };
+  // Udfyld købers felter i den skjulte formular, så bekræftelsesteksten og tjekket genbruges.
+  newDate = new Date(); saving = false;
+  photoBlob = await (await fetch(deal.photo)).blob();
+  $('name').value = deal.what || '';
+  $('amount').value = deal.amount == null ? '' : deal.amount.toLocaleString('da-DK');
+  $('serial').value = deal.serial || '';
+  $('buyer-name').value = deal.buyer?.name || ''; $('buyer-addr').value = deal.buyer?.address || '';
+  $('seller-name').value = ''; $('seller-addr').value = '';
+  $('new-date').textContent = fmtDateLong(newDate);
+  $('s-intro').textContent = `${deal.buyer?.name || 'Køber'} beder dig bekræfte, at du har solgt dette. Skriv dit navn og skriv under med fingeren.`;
+  $('s-photo').src = objUrl(photoBlob);
+  $('s-amount-row').hidden = deal.amount == null;
+  $('s-amount').textContent = deal.amount == null ? '' : fmtKr(deal.amount);
+  fillFacts($('s-facts'), [['Hvad', deal.what], ['Køber', deal.buyer?.name], ['Serienr.', deal.serial], ['Betalt med', deal.payment]].filter(([, v]) => v));
+  updateConfirm();
+  return null;
+}
+$('sign-send').onclick = async () => {
+  const m = missing();
+  if (m.length) return explain(m);
+  if (saving || !signing) return;
+  saving = true; updateSave();
+  const { rm, deal } = signing;
+  try {
+    const box = await seal({
+      seller: { name: val('seller-name'), address: val('seller-addr') },
+      confirmText: confirmText(fields(deal.amount)),
+      signature: await dataUrl(await toBlob(sig, 'image/png')),
+      signedAt: new Date().toISOString(),
+    }, rm.key);
+    const res = await relay('/r/' + rm.id, { method: 'PUT', body: box });
+    if (res.status === 409) throw new Error('der er allerede skrevet under på denne handel');
+    if (res.status === 404) throw new Error('linket er udløbet');
+    if (!res.ok) throw new Error('serveren svarede ' + res.status);
+  } catch (err) {
+    saving = false; updateSave();
+    alert('Underskriften kunne ikke sendes: ' + err.message);
+    return;
+  }
+  say('Underskriften er sendt');
+  await showSaved('Sendt');
+  signing = null;
+  showMsg('Tak!', `Underskriften er sendt til ${deal.buyer?.name || 'køber'}. Du kan lukke siden nu.`, true);
+};
 
 // ---------- Oversigt ----------
 let listScroll = 0;
@@ -228,7 +388,9 @@ async function renderList() {
     a.innerHTML = '<img alt="" loading="lazy" decoding="async"><span class="t"><b></b><span class="label num"></span></span><span class="amt num"></span>';
     a.querySelector('img').src = objUrl(r.thumb ?? r.photo); // ældre kvitteringer har ingen thumb
     a.querySelector('b').textContent = r.name;
-    a.querySelector('.label').textContent = fmtDateLong(new Date(r.createdAt));
+    const lab = a.querySelector('.label');
+    lab.textContent = r.remote ? 'Venter på underskrift' : fmtDateLong(new Date(r.createdAt));
+    lab.classList.toggle('wait', !!r.remote);
     a.querySelector('.amt').textContent = r.amount == null ? '' : fmtKr(r.amount);
     li.append(a);
     return li;
@@ -241,24 +403,35 @@ async function renderDetail(id) {
   if (!r) return false;
   $('d-name').textContent = r.name;
   $('d-photo').src = objUrl(r.photo);
-  $('d-sig').src = objUrl(r.signature);
+  const pending = !!r.remote;
+  $('d-sig-box').hidden = $('d-confirm').hidden = pending;
+  $('d-badge').toggleAttribute('hidden', pending); // SVG har ingen .hidden-egenskab
+  $('d-wait').hidden = !pending;
+  if (pending) {
+    const old = Date.now() - new Date(r.createdAt) > 7 * 864e5;
+    $('d-wait').textContent = old ? 'Linket til sælger er udløbet efter 7 dage. Slet kvitteringen og lav en ny.'
+      : 'Venter på sælgers underskrift. Den kommer automatisk, når sælger har skrevet under.';
+  } else $('d-sig').src = objUrl(r.signature);
   $('d-date').textContent = fmtDateLong(new Date(r.createdAt));
   $('d-amount-row').hidden = r.amount == null;
   $('d-amount').textContent = r.amount == null ? '' : fmtKr(r.amount);
   $('d-confirm').textContent = r.confirmText;
-  $('d-facts').replaceChildren(...facts(r).flatMap(([k, v]) => {
-    const dt = document.createElement('dt'), dd = document.createElement('dd');
-    dt.textContent = k; dd.textContent = v; return [dt, dd];
-  }));
+  fillFacts($('d-facts'), facts(r));
   $('d-delete').onclick = async () => {
     if (!confirm(`Slet "${r.name}"? Det kan ikke fortrydes.`)) return;
     try { await deleteReceipt(r.id); } catch (err) { alert('Kunne ikke slette: ' + err.message); return; }
+    if (r.remote) relay('/d/' + r.remote.id, { method: 'DELETE' }).catch(() => {});
     say('Kvittering slettet');
     goHome();
   };
 
-  // Billedet laves på forhånd: iOS kræver, at navigator.share kaldes direkte fra trykket.
   const btn = $('d-share');
+  if (pending) {
+    btn.setAttribute('aria-disabled', 'false'); btn.textContent = 'Send linket igen';
+    btn.onclick = () => shareLink(linkOf(r.remote), r.what);
+    return true;
+  }
+  // Billedet laves på forhånd: iOS kræver, at navigator.share kaldes direkte fra trykket.
   let file = null;
   btn.setAttribute('aria-disabled', 'true'); btn.textContent = 'Forbereder…';
   shareFile(r).then(f => { file = f; btn.setAttribute('aria-disabled', 'false'); btn.textContent = 'Del kvittering'; },
@@ -278,8 +451,15 @@ async function renderDetail(id) {
 // Oplysningerne på kvitteringen, i den rækkefølge de vises. Ældre kvitteringer har ikke alle felter.
 function facts(r) {
   const party = p => p?.name ? p.name + (p.address ? ', ' + p.address : '') : '';
-  return [['Sælger', party(r.seller)], ['Køber', party(r.buyer)], ['Serienr.', r.serial], ['Betalt med', r.payment]]
+  const signed = r.signedAt ? fmtDateLong(new Date(r.signedAt)) + ', på afstand' : '';
+  return [['Sælger', party(r.seller)], ['Køber', party(r.buyer)], ['Serienr.', r.serial], ['Betalt med', r.payment], ['Underskrevet', signed]]
     .filter(([, v]) => v);
+}
+function fillFacts(dl, rows) {
+  dl.replaceChildren(...rows.flatMap(([k, v]) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = k; dd.textContent = v; return [dt, dd];
+  }));
 }
 
 // Samler kvitteringen til ét billede i samme stil som skærmen, så det kan sendes på SMS/mail.
@@ -367,7 +547,19 @@ function goHome() { if (cameFromList) history.back(); else location.replace('#')
 $('new-btn').onclick = () => { location.hash = 'ny'; };
 for (const b of document.querySelectorAll('[data-home]')) b.onclick = goHome;
 
-const TITLES = { list: 'Kvitteringer', new: 'Ny kvittering' };
+const TITLES = { list: 'Kvitteringer', new: 'Ny kvittering', sign: 'Bekræft salg' };
+const VIEWS = ['list', 'new', 'detail', 'sign', 'msg'];
+function show(view) {
+  for (const v of VIEWS) $('v-' + v).hidden = v !== view;
+  // Underskriftskortet bruges både af køber (ny kvittering) og sælger (link).
+  if (view === 'sign') $('s-slot').append($('sign-card'));
+  else if (view === 'new') $('v-new').querySelector('.bar').before($('sign-card'));
+}
+function showMsg(title, text, ok) {
+  $('m-title').textContent = title; $('m-text').textContent = text; $('m-badge').toggleAttribute('hidden', !ok);
+  show('msg'); document.title = title; scrollTo(0, 0);
+  $('m-title').focus({ preventScroll: true });
+}
 let prevHash = location.hash.slice(1), firstRoute = true;
 async function route() {
   const h = location.hash.slice(1);
@@ -379,11 +571,13 @@ async function route() {
   let view = 'list';
   if (h === 'ny') { view = 'new'; }
   else if (h.startsWith('k/')) { view = 'detail'; if (!(await renderDetail(h.slice(2)))) { location.replace('#'); return; } }
-  else await renderList();
+  else if (h.startsWith('u/')) { view = 'sign'; const err = await openSign(h.slice(2)); if (err) { firstRoute = false; return showMsg('Linket virker ikke', err, false); } }
+  else { await renderList(); refreshPending(); }
 
   // Vis først, når indholdet er sat, så gammelt indhold ikke blinker.
-  for (const v of ['list', 'new', 'detail']) $('v-' + v).hidden = v !== view;
+  show(view);
   if (view === 'new') resetNew();
+  if (view === 'sign') requestAnimationFrame(clearSig);
   document.title = TITLES[view] ?? $('d-name').textContent;
   scrollTo(0, view === 'list' ? listScroll : 0);
   if (!firstRoute) $('v-' + view).querySelector('h1').focus({ preventScroll: true }); // skærmlæser starter ved overskriften

@@ -1,6 +1,9 @@
-import { defaultName, fmtDateLong, fmtKr, parseAmount, confirmText, newRemote, parseRemote, seal, unseal } from './lib.js';
+import { defaultName, fmtDateLong, fmtKr, parseAmount, confirmText, newRemote, parseRemote, seal, unseal, verifyIdToken, jwtClaims } from './lib.js';
+import { qrcode } from './qrcode.mjs';
 
 const RELAY = 'https://kvittering-relay.mikkelsindbakke.workers.dev'; // relay/worker.js
+// shortcut: Iduras testmiljø (MitID-testbrugere). Skift til produktionsdomænet, når der er CVR og aftale.
+const IDP = { issuer: 'https://kvittering.test.idura.broker', clientId: 'urn:my:application:identifier:67377' };
 
 const $ = id => document.getElementById(id);
 const say = text => { $('status').textContent = text; }; // læses op af VoiceOver/TalkBack
@@ -99,6 +102,7 @@ const CAMERA = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="
 
 function resetNew() {
   photoBlob = null; newDate = new Date(); saving = false; remote = null;
+  resetMitid(); closeQr();
   const box = $('photo-box');
   box.classList.remove('has');
   box.innerHTML = CAMERA + '<span>Tag billede af varen</span>';
@@ -125,6 +129,7 @@ const val = id => $(id).value.trim();
 const fields = amount => ({ seller: val('seller-name'), buyer: val('buyer-name'), what: val('name'), amount });
 function updateBuyerSum() { $('buyer-sum').textContent = val('buyer-name') || 'Skriv dit navn'; }
 function missing() {
+  if (signing?.deal.mode === 'mitid') return []; // sælger skal kun bekræfte med MitID
   const m = [];
   if (!photoBlob) m.push('billede');
   if (Number.isNaN(parseAmount($('amount').value))) m.push('gyldigt beløb');
@@ -199,6 +204,7 @@ $('save').onclick = async () => {
       photo: photoBlob,
       thumb: await shrink(photoBlob, 192, 0.8),
       signature: await toBlob(sig, 'image/png'),
+      mitid: mitidRecord(mitidToken),
     });
   } catch (err) {
     saving = false; updateSave();
@@ -248,9 +254,7 @@ $('remote-btn').onclick = async () => {
   if (saving) return;
   saving = true; updateSave();
   remote ??= newRemote();
-  const rm = remote, amount = parseAmount($('amount').value);
-  const buyer = { name: val('buyer-name'), address: val('buyer-addr') };
-  const base = { what: val('name'), amount, serial: val('serial'), payment: document.querySelector('[name=pay]:checked')?.value ?? '', buyer, createdAt: newDate.toISOString() };
+  const rm = remote, base = dealBase(), { buyer } = base;
   const upload = (async () => {
     const box = await seal({ ...base, photo: await dataUrl(await shrink(photoBlob, 900, 0.8)) }, rm.key);
     const res = await relay('/d/' + rm.id, { method: 'PUT', body: box });
@@ -272,7 +276,7 @@ $('remote-btn').onclick = async () => {
     localStorage.setItem('buyer', JSON.stringify(buyer));
     await addReceipt({
       id: crypto.randomUUID(), name: base.what || defaultName(newDate), ...base,
-      seller: null, confirmText: '', photo: photoBlob, thumb: await shrink(photoBlob, 192, 0.8), signature: null, remote: rm,
+      seller: null, confirmText: '', photo: photoBlob, mitid: mitidRecord(mitidToken), thumb: await shrink(photoBlob, 192, 0.8), signature: null, remote: rm,
     });
   } catch (err) {
     saving = false; updateSave();
@@ -298,8 +302,13 @@ async function doCheck() {
       // Data fra sælgers telefon: tjek formen, før den gemmes.
       if (typeof a.seller?.name !== 'string' || !a.seller.name.trim() || typeof a.confirmText !== 'string' || !/^data:image\/png;base64,/.test(a.signature)) throw new Error('ugyldigt svar');
       const { remote: rm, ...rest } = r;
+      let mitid = rest.mitid;
+      if (a.mitid) {
+        try { await checkMitid(a.mitid, rm.id); mitid = mitidRecord(a.mitid); }
+        catch (err) { console.warn('MitID-beviset blev afvist', err); }
+      }
       await completeReceipt({
-        ...rest, seller: { name: a.seller.name.slice(0, 200), address: String(a.seller.address ?? '').slice(0, 300) },
+        ...rest, mitid, seller: { name: a.seller.name.slice(0, 200), address: String(a.seller.address ?? '').slice(0, 300) },
         confirmText: a.confirmText.slice(0, 1000), signature: await (await fetch(a.signature)).blob(), signedAt: new Date(a.signedAt || Date.now()).toISOString(),
       });
       relay('/d/' + rm.id, { method: 'DELETE' }).catch(() => {});
@@ -335,6 +344,11 @@ async function openSign(s) {
       || ![deal.what, deal.serial, deal.payment, deal.buyer?.name, deal.buyer?.address].every(str))
     return 'Linket indeholder en ugyldig handel. Bed køber om at sende et nyt.';
   signing = { rm, deal };
+  resetMitid();
+  const qrMode = deal.mode === 'mitid';
+  $('s-slot').hidden = qrMode;
+  $('s-privacy').textContent = (qrMode ? 'Dit navn og din fødselsdato fra MitID' : 'Navn, adresse og underskrift') + ' sendes krypteret til køber. Serveren kan ikke læse dem og sletter dem senest efter 7 dage.';
+  $('sign-send').textContent = qrMode ? 'Bekræft med MitID' : 'Underskriv og send';
   // Udfyld købers felter i den skjulte formular, så bekræftelsesteksten og tjekket genbruges.
   newDate = new Date(); saving = false;
   photoBlob = await (await fetch(deal.photo)).blob();
@@ -344,7 +358,8 @@ async function openSign(s) {
   $('buyer-name').value = deal.buyer?.name || ''; $('buyer-addr').value = deal.buyer?.address || '';
   $('seller-name').value = ''; $('seller-addr').value = '';
   $('new-date').textContent = fmtDateLong(newDate);
-  $('s-intro').textContent = `${deal.buyer?.name || 'Køber'} beder dig bekræfte, at du har solgt dette. Skriv dit navn og skriv under med fingeren.`;
+  $('s-intro').textContent = qrMode ? `${deal.buyer?.name || 'Køber'} beder dig bekræfte med MitID, at det er dig, der sælger dette.`
+    : `${deal.buyer?.name || 'Køber'} beder dig bekræfte, at du har solgt dette. Skriv dit navn og skriv under med fingeren.`;
   $('s-photo').src = objUrl(photoBlob);
   $('s-amount-row').hidden = deal.amount == null;
   $('s-amount').textContent = deal.amount == null ? '' : fmtKr(deal.amount);
@@ -353,17 +368,20 @@ async function openSign(s) {
   return null;
 }
 $('sign-send').onclick = async () => {
+  const qrMode = signing?.deal.mode === 'mitid';
+  if (qrMode && !mitidToken) return startMitid();
   const m = missing();
   if (m.length) return explain(m);
   if (saving || !signing) return;
   saving = true; updateSave();
   const { rm, deal } = signing;
   try {
-    const box = await seal({
+    const box = await seal(qrMode ? { mitid: mitidToken } : {
       seller: { name: val('seller-name'), address: val('seller-addr') },
       confirmText: confirmText(fields(deal.amount)),
       signature: await dataUrl(await toBlob(sig, 'image/png')),
       signedAt: new Date().toISOString(),
+      mitid: mitidToken ?? undefined,
     }, rm.key);
     const res = await relay('/r/' + rm.id, { method: 'PUT', body: box });
     if (res.status === 409) throw new Error('der er allerede skrevet under på denne handel');
@@ -377,8 +395,111 @@ $('sign-send').onclick = async () => {
   say('Underskriften er sendt');
   await showSaved('Sendt');
   signing = null;
-  showMsg('Tak!', `Underskriften er sendt til ${deal.buyer?.name || 'køber'}. Du kan lukke siden nu.`, true);
+  showMsg('Tak!', qrMode ? `Du er bekræftet med MitID over for ${deal.buyer?.name || 'køber'}. Du kan lukke siden nu.`
+    : `Underskriften er sendt til ${deal.buyer?.name || 'køber'}. Du kan lukke siden nu.`, true);
 };
+
+// ---------- MitID ----------
+// Sælger bruger altid MitID på sin egen telefon: ved et link direkte, ved et møde via en QR-kode på købers telefon.
+// Svaret (et id_token signeret af Idura) går krypteret via relay-serveren, og købers app tjekker det selv.
+let mitidToken = null, jwksP = null;
+const birth = b => typeof b === 'string' ? b.split('-').reverse().join('.') : '';
+const mitidRecord = t => { if (!t) return undefined; const c = jwtClaims(t); return { token: t, name: c.name, birthdate: c.birthdate }; };
+async function checkMitid(token, nonce) {
+  jwksP ??= fetch(IDP.issuer + '/.well-known/jwks').then(r => r.ok ? r.json() : Promise.reject(new Error('nøgler kunne ikke hentes')));
+  try { return await verifyIdToken(token, { issuer: IDP.issuer, audience: IDP.clientId, nonce, jwks: await jwksP }); }
+  catch (err) { jwksP = null; throw err; }
+}
+function resetMitid() {
+  mitidToken = null;
+  $('seller-name').readOnly = false;
+  $('mitid-ok').hidden = true; $('mitid-btn').hidden = false;
+}
+function setMitid(token, claims) {
+  mitidToken = token;
+  $('seller-name').value = claims.name; $('seller-name').readOnly = true; // navnet kommer fra MitID
+  $('mitid-ok').textContent = `✓ Bekræftet med MitID: ${claims.name}` + (claims.birthdate ? `, f. ${birth(claims.birthdate)}` : '');
+  $('mitid-ok').hidden = false; $('mitid-btn').hidden = true;
+  updateConfirm();
+}
+$('mitid-btn').onclick = () => signing ? startMitid() : startQr();
+
+// Sælgers telefon: videre til MitID. Det udfyldte gemmes i fanen, så intet går tabt på vejen.
+function startMitid() {
+  const state = newRemote().id;
+  sessionStorage.setItem('mitid', JSON.stringify({ state, hash: location.hash, name: val('seller-name'), addr: val('seller-addr'), sig: hasInk ? sig.toDataURL('image/png') : null }));
+  const q = new URLSearchParams({
+    client_id: IDP.clientId, redirect_uri: location.origin + location.pathname, response_type: 'id_token', response_mode: 'fragment',
+    scope: 'openid', acr_values: 'urn:grn:authn:dk:mitid:substantial', nonce: signing.rm.id, state, ui_locales: 'da',
+  });
+  location.assign(`${IDP.issuer}/oauth2/authorize?${q}`);
+}
+// Tilbage fra MitID: #id_token=…&state=… (eller #error=…)
+function mitidCallback(h) {
+  const p = new URLSearchParams(h), d = JSON.parse(sessionStorage.getItem('mitid') || 'null');
+  if (!d || !d.state || p.get('state') !== d.state) return false;
+  Object.assign(d, { state: null, token: p.get('id_token'), error: p.get('error_description') || p.get('error') });
+  sessionStorage.setItem('mitid', JSON.stringify(d));
+  location.replace(d.hash); // siden bygges op igen, og restoreMitid fylder ud
+  return true;
+}
+async function restoreMitid() {
+  const d = JSON.parse(sessionStorage.getItem('mitid') || 'null');
+  if (!d || d.state || d.hash !== location.hash) return;
+  sessionStorage.removeItem('mitid');
+  $('seller-name').value = d.name || ''; $('seller-addr').value = d.addr || '';
+  if (d.sig) { sctx.drawImage(await loadImg(d.sig), 0, 0, sig.clientWidth, sig.clientHeight); hasInk = true; }
+  updateConfirm();
+  if (!d.token) { alert('MitID blev ikke gennemført' + (d.error ? ': ' + d.error : '.')); return; }
+  setMitid(d.token, jwtClaims(d.token));
+  if (signing?.deal.mode === 'mitid') $('sign-send').click(); // QR: send svaret med det samme
+}
+
+// Købers telefon: vis en QR-kode, som sælger scanner, og vent på svaret.
+let qr = null;
+function dealBase() {
+  return { what: val('name'), amount: parseAmount($('amount').value), serial: val('serial'), payment: document.querySelector('[name=pay]:checked')?.value ?? '',
+           buyer: { name: val('buyer-name'), address: val('buyer-addr') }, createdAt: newDate.toISOString() };
+}
+async function startQr() {
+  const m = missing().filter(x => x !== 'sælgers navn' && x !== 'underskrift');
+  if (m.length) return explain(m);
+  const rm = newRemote();
+  qr = { rm };
+  $('qr-code').replaceChildren(); $('qr-status').textContent = 'Gør klar…'; $('qr').hidden = false;
+  $('qr-cancel').focus();
+  try {
+    const box = await seal({ ...dealBase(), mode: 'mitid', photo: await dataUrl(await shrink(photoBlob, 600, 0.75)) }, rm.key);
+    const res = await relay('/d/' + rm.id, { method: 'PUT', body: box });
+    if (!res.ok) throw new Error('serveren svarede ' + res.status);
+  } catch (err) { if (qr?.rm === rm) { closeQr(); alert('MitID kunne ikke startes: ' + err.message); } return; }
+  if (qr?.rm !== rm) return; // annulleret imens
+  const code = qrcode(0, 'M'); code.addData(linkOf(rm)); code.make();
+  $('qr-code').innerHTML = code.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  $('qr-code').firstElementChild?.setAttribute('aria-label', 'QR-kode til sælger');
+  $('qr-status').textContent = 'Venter på sælger…';
+  while (qr?.rm === rm) {
+    await new Promise(r => setTimeout(r, 2500));
+    if (qr?.rm !== rm) return;
+    const res = await relay('/r/' + rm.id).catch(() => null);
+    if (!res?.ok) continue;
+    try {
+      const { mitid } = await unseal(await res.arrayBuffer(), rm.key);
+      setMitid(mitid, await checkMitid(mitid, rm.id));
+      closeQr();
+      say('Sælger er bekræftet med MitID'); navigator.vibrate?.(20);
+    } catch (err) {
+      closeQr();
+      alert('MitID-beviset kunne ikke godkendes (' + err.message + '). Prøv igen.');
+    }
+    return;
+  }
+}
+function closeQr() {
+  if (qr) relay('/d/' + qr.rm.id, { method: 'DELETE' }).catch(() => {});
+  qr = null; $('qr').hidden = true;
+}
+$('qr-cancel').onclick = closeQr;
 
 // ---------- Oversigt ----------
 let listScroll = 0;
@@ -457,7 +578,8 @@ async function renderDetail(id) {
 function facts(r) {
   const party = p => p?.name ? p.name + (p.address ? ', ' + p.address : '') : '';
   const signed = r.signedAt ? fmtDateLong(new Date(r.signedAt)) + ', på afstand' : '';
-  return [['Sælger', party(r.seller)], ['Køber', party(r.buyer)], ['Serienr.', r.serial], ['Betalt med', r.payment], ['Underskrevet', signed]]
+  const mitid = r.mitid ? `✓ ${r.mitid.name}` + (r.mitid.birthdate ? `, f. ${birth(r.mitid.birthdate)}` : '') : '';
+  return [['Sælger', party(r.seller)], ['MitID', mitid], ['Køber', party(r.buyer)], ['Serienr.', r.serial], ['Betalt med', r.payment], ['Underskrevet', signed]]
     .filter(([, v]) => v);
 }
 function fillFacts(dl, rows) {
@@ -568,6 +690,8 @@ function showMsg(title, text, ok) {
 let prevHash = location.hash.slice(1), firstRoute = true;
 async function route() {
   const h = location.hash.slice(1);
+  if (/(^|&)(id_token|error|state)=/.test(h)) { if (!mitidCallback(h)) { firstRoute = false; showMsg('MitID blev afbrudt', 'Åbn linket fra køber igen og prøv på ny.', false); } return; }
+  closeQr();
   if (prevHash === '') listScroll = scrollY;
   cameFromList = prevHash === '' && h !== '';
   prevHash = h;
@@ -582,7 +706,7 @@ async function route() {
   // Vis først, når indholdet er sat, så gammelt indhold ikke blinker.
   show(view);
   if (view === 'new') resetNew();
-  if (view === 'sign') requestAnimationFrame(clearSig);
+  if (view === 'sign') requestAnimationFrame(() => { clearSig(); restoreMitid(); });
   document.title = TITLES[view] ?? $('d-name').textContent;
   scrollTo(0, view === 'list' ? listScroll : 0);
   if (!firstRoute) $('v-' + view).querySelector('h1').focus({ preventScroll: true }); // skærmlæser starter ved overskriften

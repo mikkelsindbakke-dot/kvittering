@@ -39,3 +39,27 @@ import { newRemote, parseRemote, seal, unseal } from './lib.js';
   await assert.rejects(unseal(tampered.buffer, r.key)); // ændrede data opdages
 }
 console.log('remote ok');
+
+// MitID-token
+import { verifyIdToken, jwtClaims } from './lib.js';
+{
+  const enc = o => Buffer.from(typeof o === 'string' ? o : JSON.stringify(o)).toString('base64url');
+  const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwks = { keys: [{ ...(await crypto.subtle.exportKey('jwk', publicKey)), kid: 'k1' }] };
+  const make = async (claims, key = privateKey) => {
+    const hp = enc({ alg: 'RS256', kid: 'k1' }) + '.' + enc(claims);
+    return hp + '.' + Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(hp))).toString('base64url');
+  };
+  const opts = { issuer: 'https://x.test.idura.broker', audience: 'urn:app', nonce: 'handel1', jwks };
+  const good = { iss: opts.issuer, aud: 'urn:app', nonce: 'handel1', identityscheme: 'dkmitid', name: 'Søren Ærø', birthdate: '1980-04-03' };
+  assert.equal((await verifyIdToken(await make(good), opts)).name, 'Søren Ærø');
+  assert.equal(jwtClaims(await make(good)).birthdate, '1980-04-03');
+  await assert.rejects(verifyIdToken(await make({ ...good, nonce: 'anden' }), opts), /anden handel/);
+  await assert.rejects(verifyIdToken(await make({ ...good, aud: 'urn:andet' }), opts), /modtager/);
+  await assert.rejects(verifyIdToken(await make({ ...good, iss: 'https://ond' }), opts), /udsteder/);
+  const other = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign']);
+  await assert.rejects(verifyIdToken(await make(good, other.privateKey), opts), /falsk/);
+  const t = (await make(good)).split('.'); t[1] = enc({ ...good, name: 'Snyder' });
+  await assert.rejects(verifyIdToken(t.join('.'), opts), /falsk/);
+}
+console.log('mitid ok');

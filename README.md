@@ -37,3 +37,7 @@ Bemærk: kvitteringerne ligger i browserens lager. Data fra web-versionen flytte
 "Send et link" lægger handlen krypteret (AES-GCM) på en lille Cloudflare Worker (`relay/worker.js`, KV-lager låst til EU). Nøglen står kun i linkets `#`-del og når aldrig serveren. Sælger åbner linket, skriver under, og køberens app henter selv underskriften næste gang den åbnes. Alt slettes efter 7 dage, eller når køber har hentet underskriften.
 
 Udgiv serveren: `cd relay && npx wrangler deploy` (kræver `npx wrangler login`).
+
+## MitID (testmiljø)
+
+"Bekræft med MitID" lader sælger logge ind med MitID via Idura (`kvittering.test.idura.broker`, implicit flow, ingen hemmelig nøgle). Sælger bruger altid sin egen telefon: ved et møde scanner han en QR-kode på købers telefon, ved et link sker det direkte. Svaret (id_token) går krypteret via relayet, og købers app tjekker signaturen mod Iduras nøgler, og at token er lavet til netop denne handel (nonce = handlens id). Kun navn og fødselsdato bruges; CPR bedes der ikke om. Testbrugere laves på pp.mitid.dk/test-tool. Produktion kræver CVR og en betalt Idura-aftale; skift så `IDP` i app.js.

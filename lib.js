@@ -43,3 +43,24 @@ export async function unseal(buf, key) {
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, await aes(key, 'decrypt'), b.slice(12));
   return JSON.parse(new TextDecoder().decode(pt));
 }
+
+// ---------- MitID: tjek af beviset (id_token fra Idura) ----------
+const jwtPart = s => JSON.parse(new TextDecoder().decode(unb64u(s)));
+export const jwtClaims = jwt => jwtPart(String(jwt).split('.')[1] ?? '');
+
+// Godtager kun et token signeret af Idura, til denne app og lavet til netop denne handel (nonce = handlens id).
+// Udløbstid tjekkes ikke med vilje: køber henter beviset måske først dage senere.
+export async function verifyIdToken(jwt, { issuer, audience, nonce, jwks }) {
+  const [h, p, s] = String(jwt).split('.');
+  const header = jwtPart(h), claims = jwtPart(p);
+  if (header.alg !== 'RS256') throw new Error('forkert algoritme');
+  const jwk = jwks.keys.find(k => k.kid === header.kid && k.kty === 'RSA');
+  if (!jwk) throw new Error('ukendt nøgle');
+  const key = await crypto.subtle.importKey('jwk', { kty: 'RSA', n: jwk.n, e: jwk.e }, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64u(s), new TextEncoder().encode(h + '.' + p))) throw new Error('falsk signatur');
+  if (claims.iss !== issuer) throw new Error('forkert udsteder');
+  if (![].concat(claims.aud).includes(audience)) throw new Error('forkert modtager');
+  if (claims.nonce !== nonce) throw new Error('hører til en anden handel');
+  if (claims.identityscheme !== 'dkmitid' || typeof claims.name !== 'string') throw new Error('ikke MitID');
+  return claims;
+}

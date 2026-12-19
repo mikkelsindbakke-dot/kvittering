@@ -100,6 +100,16 @@
   .link { color:var(--accent); padding:0 10px; text-decoration:underline; text-underline-offset:3px; }
   .wait { color:var(--accent); }
   .empty h1 { color:var(--ink); margin-bottom:8px; }
+  .mitid { margin-top:14px; }
+  .mitid .secondary { min-height:48px; }
+  .mitid-ok { margin:0; padding:12px 14px; border-radius:14px; background:var(--ok-halo); color:#24521A; font-weight:600; }
+  .sheet { position:fixed; inset:0; z-index:9; display:flex; align-items:flex-end; justify-content:center; background:rgba(26,29,27,.35); }
+  .sheet-card { width:100%; max-width:560px; background:var(--card); border-radius:24px 24px 0 0; text-align:center;
+                padding:24px var(--side) calc(16px + env(safe-area-inset-bottom)); animation:pop .3s ease-out; }
+  .sheet-card h2 { margin:0 0 4px; font-size:22px; }
+  .sheet-card p { margin:0 0 12px; }
+  #qr-code { width:min(260px, 70vw); aspect-ratio:1; margin:8px auto 12px; display:flex; align-items:center; justify-content:center; }
+  #qr-code svg { width:100%; height:100%; }
   .sign { background:var(--card); border-radius:20px; padding:16px; margin:16px 0 4px; box-shadow:var(--shadow); }
   .sign p { margin:4px 0 8px; }
   .sigrow { display:flex; justify-content:space-between; align-items:center; }
@@ -201,6 +211,10 @@
       <p id="confirm-text"></p>
       <div class="sigrow"><span class="label" id="sig-label">Sælgers underskrift</span><button type="button" id="sig-clear" aria-label="Ryd underskrift">Ryd</button></div>
       <canvas class="sig" id="sig" role="img" aria-labelledby="sig-label"></canvas>
+      <div class="mitid">
+        <button type="button" class="secondary" id="mitid-btn">Bekræft med MitID <span class="label">(valgfrit)</span></button>
+        <p id="mitid-ok" class="mitid-ok" hidden></p>
+      </div>
     </div>
     <div class="bar">
       <p id="save-why" class="why muted"></p>
@@ -242,7 +256,7 @@
       <dl class="facts" id="s-facts"></dl>
     </article>
     <div id="s-slot"></div>
-    <p class="label">Navn, adresse og underskrift sendes krypteret til køber. Serveren kan ikke læse dem og sletter dem senest efter 7 dage.</p>
+    <p class="label" id="s-privacy">Navn, adresse og underskrift sendes krypteret til køber. Serveren kan ikke læse dem og sletter dem senest efter 7 dage.</p>
     <div class="bar">
       <p id="sign-why" class="why muted"></p>
       <button class="primary" id="sign-send" aria-disabled="true" aria-describedby="sign-why">Underskriv og send</button>
@@ -263,6 +277,15 @@
   <div class="saved-badge">
     <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="halo" cx="60" cy="60" r="58"/><circle class="dot" cx="60" cy="60" r="42"/><path class="tick" d="M41 61l13 13 26-27"/></svg>
     <p id="saved-text">Kvittering gemt</p>
+  </div>
+</div>
+<div id="qr" class="sheet" role="dialog" aria-modal="true" aria-labelledby="qr-title" hidden>
+  <div class="sheet-card">
+    <h2 id="qr-title">Sælger scanner koden</h2>
+    <p class="muted">med sin telefons kamera og godkender med MitID på sin egen telefon.</p>
+    <div id="qr-code"></div>
+    <p id="qr-status" class="label" aria-live="polite"></p>
+    <button class="secondary" id="qr-cancel">Annuller</button>
   </div>
 </div>
 <div id="status" class="sr-only" role="status" aria-live="polite"></div>

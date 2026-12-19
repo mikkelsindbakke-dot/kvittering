@@ -1,6 +1,6 @@
 // Gemmer appens filer, så den åbner med det samme, også uden net. Hæv VERSION ved hver udgivelse.
-const VERSION = 'v5';
-const FILES = ['./', 'index.html', 'app.js', 'lib.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
+const VERSION = 'v6';
+const FILES = ['./', 'index.html', 'app.js', 'lib.js', 'qrcode.mjs', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
